@@ -51,6 +51,32 @@ def latex_to_pixmap(latex, fontsize=9, dpi=200, bgcolor='#2b2b2b', fontcolor='wh
         return QPixmap.fromImage(qimg)
 
 
+class AnalysisPlotLabel(QLabel):
+    """Fit the original plot to the available space whenever its area changes."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(text, parent)
+        self._source_pixmap = QPixmap()
+        self.setAlignment(Qt.AlignCenter)
+        # The image's native dimensions must not determine the grid's sizing.
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+
+    def set_plot(self, path):
+        self._source_pixmap = QPixmap(path)
+        self._update_pixmap()
+
+    def _update_pixmap(self):
+        if not self._source_pixmap.isNull():
+            self.setPixmap(self._source_pixmap.scaled(
+                self.contentsRect().size(), Qt.KeepAspectRatio,
+                Qt.SmoothTransformation
+            ))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_pixmap()
+
+
 class AnalysisView(QWidget):
     timeout_updated = pyqtSignal(int)
     def __init__(self, parent=None, main_controller=None):
@@ -69,6 +95,9 @@ class AnalysisView(QWidget):
 
         # Create the respective layout
         self._analysis_layout = QGridLayout(self)
+        self._analysis_layout.setColumnStretch(0, 1)
+        self._analysis_layout.setColumnStretch(1, 1)
+        self._analysis_layout.setRowStretch(1, 1)
         self.setLayout(self._analysis_layout)
 
         self._connect_signals()
@@ -104,7 +133,7 @@ class AnalysisView(QWidget):
     def _download_button(self):
          self.analysis_download_button = QPushButton('Download', self)
          self.analysis_download_button.setToolTip('Download image data')
-         self._analysis_layout.addWidget(self.analysis_download_button, 0, 4, 1, 1, Qt.AlignRight | Qt.AlignTop)
+         self._analysis_layout.addWidget(self.analysis_download_button, 0, 1, 1, 1, Qt.AlignRight | Qt.AlignTop)
          self.analysis_download_button.clicked.connect(lambda: self._popup_download_box("analysis"))
 
     def _overlay_button(self):
@@ -151,32 +180,29 @@ class AnalysisView(QWidget):
         button_layout.addWidget(self._deselect_all_button)
 
         # Adds our widget container to the analysis layout
-        self._analysis_layout.addWidget(button_container, 4, 1, 1, 1, Qt.AlignLeft | Qt.AlignTop)
+        self._analysis_layout.addWidget(button_container, 3, 1, 1, 1, Qt.AlignLeft | Qt.AlignTop)
 
     def _scroll_area(self):
         self.scroll_layout = QVBoxLayout()
         self.scroll_area = QScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setMaximumHeight(160)
         self.scroll_widget = QWidget()
         self.scroll_vbox = QVBoxLayout()
         self.checkboxes = {}
         self.scroll_widget.setLayout(self.scroll_vbox)
         self.scroll_area.setWidget(self.scroll_widget)
-        self._analysis_layout.addWidget(self.scroll_area, 3, 0, 2, 1)
+        self._analysis_layout.addWidget(self.scroll_area, 3, 0, 1, 1)
         self.setLayout(self._analysis_layout)
         self.load_distributions()
     
     def _analysis_label(self):
-        self.analysis_label = QLabel("Waiting for probability plot...", self)
-        self.analysis_label.setAlignment(Qt.AlignCenter)
-        self.analysis_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self._analysis_layout.addWidget(self.analysis_label, 1, 0, 2, 2)
+        self.analysis_label = AnalysisPlotLabel("Waiting for probability plot...", self)
+        self._analysis_layout.addWidget(self.analysis_label, 1, 0)
 
     def _analysis_label2(self):
-        self.analysis_label2 = QLabel("Waiting for PDF plot...", self)
-        self.analysis_label2.setAlignment(Qt.AlignCenter)
-        self.analysis_label2.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self._analysis_layout.addWidget(self.analysis_label2, 1, 3, 2, 2)
+        self.analysis_label2 = AnalysisPlotLabel("Waiting for PDF plot...", self)
+        self._analysis_layout.addWidget(self.analysis_label2, 1, 1)
 
     def _load_data_images(self):
         pass
@@ -290,61 +316,11 @@ class AnalysisView(QWidget):
         self.db._update_distribution_status(name, checked)
 
     def display_fitter(self, path):
-        print(path)
-        pixmap = QPixmap(path)
-
-        # ✅ Scale pixmap to fit within label dimensions, preserving aspect ratio
-        scaled_pixmap = pixmap.scaled(
-            self.analysis_label.width(),
-            self.analysis_label.height(),
-            Qt.KeepAspectRatio,
-            Qt.SmoothTransformation
-        )
-
-        self.analysis_label.setPixmap(scaled_pixmap)
-        self.analysis_label.setText("")
-
+        self.analysis_label.set_plot(path)
 
     def display_fitter2(self, path):
-        pixmap = QPixmap(path)
-
-        # ✅ Same logic for second label
-        scaled_pixmap = pixmap.scaled(
-            self.analysis_label2.width(),
-            self.analysis_label2.height(),
-            Qt.KeepAspectRatio,
-            Qt.SmoothTransformation
-        )
-
-        self.analysis_label2.setPixmap(scaled_pixmap)
-        self.analysis_label2.setText("")
+        self.analysis_label2.set_plot(path)
 
     def _popup_download_box(self, data_type):
         download_dialog = DownloadHandler(self, data_type)
         download_dialog.download()
-
-    def resizeEvent(self, event):
-        if self.analysis_label.pixmap():
-            self.analysis_label.setPixmap(
-                self.analysis_label.pixmap().scaled(
-                    self.analysis_label.size(),
-                    Qt.KeepAspectRatio,
-                    Qt.SmoothTransformation
-                )
-            )
-        if self.analysis_label2.pixmap():
-            self.analysis_label2.setPixmap(
-                self.analysis_label2.pixmap().scaled(
-                    self.analysis_label2.size(),
-                    Qt.KeepAspectRatio,
-                    Qt.SmoothTransformation
-                )
-            )
-        super().resizeEvent(event)
-
-
-       
-
-
-        
-        
