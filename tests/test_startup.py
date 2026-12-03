@@ -36,13 +36,13 @@ def test_core_tabs_load_at_startup_and_are_reused(app, monkeypatch):
     assert set(window._loaded_tabs) == {0, 2, 3, 4, 5}
     assert not window.model_busy
     assert len(created) == 5
-    window._tab_widget.setCurrentIndex(2)
+    window._tab_widget.setCurrentIndex(3)
     app.processEvents()
     popin = window._popin_locator_view
     popin.model_busy = True
     assert window.model_busy
     window._tab_widget.setCurrentIndex(0)
-    window._tab_widget.setCurrentIndex(2)
+    window._tab_widget.setCurrentIndex(3)
     assert window._tab_widget.currentWidget() is popin.parentWidget()
     assert len(created) == 5
     window.close()

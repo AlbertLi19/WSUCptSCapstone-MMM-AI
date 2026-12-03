@@ -705,13 +705,13 @@ class CrackMeasurementWidget(QWidget):
             self.info_box.setText(
                 'Open an indentation image, set scale, then generate estimates.\n'
                 'Inner diagonals are the indentation half-diagonals (1–4 style).\n'
-                'Outer cracks are the radial crack lengths.\n'
+                'Yellow lines are the outer cracks (radial crack lengths).\n'
                 'Drag handles to adjust. Zoom does not change measured lengths.')
         else:
             longest = max(lengths_um) if lengths_um else 0
             total = sum(lengths_um) if lengths_um else 0
             self.info_box.setText(
-                'Inner diagonals = indentation half-diagonals. Outer cracks = radial crack lengths.\n'
+                'Inner diagonals = indentation half-diagonals. Yellow lines = outer cracks (radial crack lengths).\n'
                 'Cyan dots = inner/shared end. Red dots = outer tips. Drag tips or lines to adjust.\n'
                 f'Measurements: {rows}   Longest: {longest:.2f} µm   Total: {total:.2f} µm\n'
                 'Zoom does not change measured lengths. Export only after review.')

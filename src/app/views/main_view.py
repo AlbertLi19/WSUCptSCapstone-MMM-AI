@@ -14,9 +14,9 @@ class MainView(QWidget):
     TAB_SPECS = (
         ("Segmentation", "segmentation_view", "SegmentationView", True),
         ("Analysis", "analysis_view", "AnalysisView", True),
+        ("Comparison", "comparison_view", "ComparisonView", True),
         ("Pop-in Locator", "popin_locator_view", "PopInLocatorView", False),
         ("Crack Measurement", "crack_measurement_view", "CrackMeasurementView", False),
-        ("Comparison", "comparison_view", "ComparisonView", True),
         ("About", "about_view", "AboutView", False),
     )
 
@@ -47,7 +47,7 @@ class MainView(QWidget):
 
     @property
     def model_busy(self):
-        view = self._loaded_tabs.get(2)
+        view = getattr(self, "_popin_locator_view", None)
         return view is not None and view.model_busy
 
     def _open_tab(self, index):
