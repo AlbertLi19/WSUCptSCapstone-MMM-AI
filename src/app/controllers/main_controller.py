@@ -1,4 +1,5 @@
 from utility.app_paths import app_data_path
+from utility.analysis_diagnostics import record_analysis_issue
 import sys
 import os
 from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot, QThread, QSemaphore, QCoreApplication, Qt
@@ -30,13 +31,20 @@ class SegmentationWorker(QObject):
     analysis_progress = pyqtSignal(int)
     analysis_failed = pyqtSignal(str)
     analysis_finished = pyqtSignal()
-    impurity_data = []
+    analysis_measurement_counts = pyqtSignal(dict)
+    segmentation_data_cleared = pyqtSignal()
 
     crater_vol_started = pyqtSignal(bool)
     crater_vol_finished = pyqtSignal(dict)
 
     def __init__(self, parent:QObject = None):
         super().__init__(parent=parent)
+        self.impurity_data = []
+
+    @pyqtSlot()
+    def clear_segmentation_data(self):
+        self.impurity_data = []
+        self.segmentation_data_cleared.emit()
 
     def _clear_previous_segmentation_outputs(self):
         """Clear generated outputs so each segmentation run starts clean."""
@@ -265,7 +273,11 @@ class SegmentationWorker(QObject):
         try:
             self._run_pdf(overlay, name)
         except Exception as exc:
-            self.analysis_failed.emit(str(exc))
+            log_path = record_analysis_issue(f'Analysis failed for dataset {name!r}', exc)
+            message = str(exc)
+            if log_path:
+                message += f"\n\nDetails saved to: {log_path}"
+            self.analysis_failed.emit(message)
         finally:
             self.analysis_finished.emit()
 
@@ -296,7 +308,9 @@ class SegmentationWorker(QObject):
         spacing_df.to_csv(os.path.join(COMBINED_IMPURITY_DATA, 'combined_coord_spacing.csv'), index=False)
 
         from analysis_scripts.pdf_generator import fit_and_plot
-        fit_and_plot(impurity_df, spacing_df, name, overlay, progress_signal=self.analysis_progress)
+        counts = fit_and_plot(impurity_df, spacing_df, name, overlay, progress_signal=self.analysis_progress)
+        if counts is not None:
+            self.analysis_measurement_counts.emit(counts)
         print("Saving PDF...")
         extension = "_overlay" if overlay else "_no_overlay"
         # Save the combined PDF to the PDF_FOLDER
@@ -326,24 +340,42 @@ class SegmentationWorker(QObject):
 class MainController(QObject):
     request_analysis = pyqtSignal(bool, str)
     analysis_busy_changed = pyqtSignal(bool)
+    request_session_reset = pyqtSignal()
+    session_reset = pyqtSignal()
 
     def __init__(self, parent:QObject = None):
         super().__init__(parent=parent)
 
         self.analysis_busy = False
+        self.session_reset_pending = False
         self._segmentation_worker = SegmentationWorker() #Worker object to handle segmentation
         self._segmentation_thread = QThread() #Worker thread to allow segmentation without stopping user interaction
         self._segmentation_worker.moveToThread(self._segmentation_thread)
         self.request_analysis.connect(self._segmentation_worker.run_pdf, Qt.QueuedConnection)
         self._segmentation_worker.analysis_finished.connect(self._analysis_finished)
+        self.request_session_reset.connect(
+            self._segmentation_worker.clear_segmentation_data, Qt.QueuedConnection)
+        self._segmentation_worker.segmentation_data_cleared.connect(self._session_reset_finished)
         self._segmentation_thread.start()
 
     def start_analysis(self, overlay, name):
-        if self.analysis_busy:
+        if self.analysis_busy or self.session_reset_pending:
             return
         self.analysis_busy = True
         self.analysis_busy_changed.emit(True)
         self.request_analysis.emit(overlay, name)
+
+    def reset_session(self):
+        if self.analysis_busy or self.session_reset_pending:
+            return False
+        self.session_reset_pending = True
+        self.request_session_reset.emit()
+        self.session_reset.emit()
+        return True
+
+    @pyqtSlot()
+    def _session_reset_finished(self):
+        self.session_reset_pending = False
 
     @pyqtSlot()
     def _analysis_finished(self):

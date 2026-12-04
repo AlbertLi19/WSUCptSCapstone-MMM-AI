@@ -906,10 +906,9 @@ class SegmentationView(QWidget):
             return False
     
     def _reset(self):
-        """
-        Resets the current image index and clears the left and right images.
-        Not Working
-        """
+        """Clear the active session while preserving saved comparison datasets."""
+        if not self.main_controller.reset_session():
+            return
         self._current_image_index = -1
         self._left_image.clear()
         self._right_image.clear()

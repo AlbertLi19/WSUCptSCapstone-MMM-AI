@@ -57,6 +57,7 @@ class AnalysisPlotLabel(QLabel):
     def __init__(self, text, parent=None):
         super().__init__(text, parent)
         self._source_pixmap = QPixmap()
+        self._placeholder_text = text
         self.setAlignment(Qt.AlignCenter)
         # The image's native dimensions must not determine the grid's sizing.
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -64,6 +65,11 @@ class AnalysisPlotLabel(QLabel):
     def set_plot(self, path):
         self._source_pixmap = QPixmap(path)
         self._update_pixmap()
+
+    def reset_plot(self):
+        self._source_pixmap = QPixmap()
+        self.clear()
+        self.setText(self._placeholder_text)
 
     def _update_pixmap(self):
         if not self._source_pixmap.isNull():
@@ -133,13 +139,18 @@ class AnalysisView(QWidget):
         # Add content to Analysis tab with proper alignment
         self._generate_analysis_button = QPushButton('Generate PDF Probabilities', self)
         self._generate_analysis_button.setToolTip('Generate a chart of PDF probabilities from a default list of PDFs')
-        self._analysis_layout.addWidget(self._generate_analysis_button, 0, 0, 1, 1, Qt.AlignLeft | Qt.AlignTop)
+        self._analysis_controls = QHBoxLayout()
+        self._analysis_controls.addWidget(self._generate_analysis_button)
+        self.measurement_counts_label = QLabel('Measurements skipped: — / —', self)
+        self._analysis_controls.addWidget(self.measurement_counts_label)
+        self._analysis_controls.addStretch(1)
+        self._analysis_layout.addLayout(self._analysis_controls, 0, 0, 1, 2)
         self._generate_analysis_button.clicked.connect(lambda: self.main_controller.start_analysis(False, self.pdf_name) if self._can_generate_analysis() else None)
 
     def _download_button(self):
          self.analysis_download_button = QPushButton('Download', self)
          self.analysis_download_button.setToolTip('Download image data')
-         self._analysis_layout.addWidget(self.analysis_download_button, 0, 1, 1, 1, Qt.AlignRight | Qt.AlignTop)
+         self._analysis_controls.addWidget(self.analysis_download_button)
          self.analysis_download_button.clicked.connect(lambda: self._popup_download_box("analysis"))
 
     def _overlay_button(self):
@@ -221,13 +232,15 @@ class AnalysisView(QWidget):
             self.main_controller.segmentation_worker.finished.connect(self.display_fitter)
             self.main_controller.segmentation_worker.finished2.connect(self.display_fitter2)
             self.main_controller.segmentation_worker.analysis_failed.connect(self._analysis_failed)
+            self.main_controller.segmentation_worker.analysis_measurement_counts.connect(self._update_measurement_counts)
             self.main_controller.analysis_busy_changed.connect(self._set_analysis_busy)
+            self.main_controller.session_reset.connect(self.reset_session)
 
 
     def _can_generate_analysis(self):
         """Creates a dialog to tell the user they need to run segmentation first, 
            or ensure that their data is clean."""
-        if self.main_controller.analysis_busy:
+        if self.main_controller.analysis_busy or self.main_controller.session_reset_pending:
             return False
         self.pdf_name = ""
         if len(self.main_controller.segmentation_worker.impurity_data): # if data present, then get name
@@ -253,6 +266,22 @@ class AnalysisView(QWidget):
         
            
          
+
+    def _update_measurement_counts(self, counts):
+        total = sum(item['total'] for item in counts.values())
+        skipped = sum(item['skipped'] for item in counts.values())
+        self.measurement_counts_label.setText(f'Measurements skipped: {skipped:,} / {total:,}')
+        details = ['Non-finite input measurements excluded across all images.']
+        for name, item in counts.items():
+            details.append(f"{name.replace('_', ' ')}: {item['skipped']:,} / {item['total']:,} skipped")
+        self.measurement_counts_label.setToolTip('\n'.join(details))
+
+    def reset_session(self):
+        self.pdf_name = ""
+        self.measurement_counts_label.setText('Measurements skipped: — / —')
+        self.measurement_counts_label.setToolTip('')
+        self.analysis_label.reset_plot()
+        self.analysis_label2.reset_plot()
 
     def _distribution_started(self, total_distributions):
         if getattr(self, '_progress_dialog', None) is not None:
@@ -281,11 +310,15 @@ class AnalysisView(QWidget):
         if hasattr(self, '_generate_overlay_button'):
             self._generate_overlay_button.setEnabled(not busy)
         if busy:
+            self.measurement_counts_label.setText('Measurements skipped: calculating…')
+            self.measurement_counts_label.setToolTip('')
             self._distribution_started(8)
         else:
             self._finish_analysis_progress()
 
     def _analysis_failed(self, message):
+        self.measurement_counts_label.setText('Measurements skipped: unavailable')
+        self.measurement_counts_label.setToolTip('')
         self._finish_analysis_progress()
         QMessageBox.warning(self, 'Analysis failed', message)
 
