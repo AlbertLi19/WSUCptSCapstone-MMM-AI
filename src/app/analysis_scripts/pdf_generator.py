@@ -1,18 +1,34 @@
 from utility.app_paths import app_data_path
 import os
-import matplotlib.pyplot as plt
+import json
 import pandas as pd
 import numpy as np
 import scipy.stats as ss
 import fitter
-import json
-
-import os
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
 import matplotlib.image as mpimg
-import scipy.stats as ss
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+
+def _new_figure(**kwargs):
+    """Create an independent raster canvas without a Qt window or pyplot state."""
+    fig = Figure(**kwargs)
+    FigureCanvasAgg(fig)
+    return fig
+
+
+def _preview_figure(fig):
+    """Optional interactive preview for direct callers on the main thread only."""
+    from matplotlib import pyplot as plt
+    fig.canvas.draw()
+    preview, ax = plt.subplots()
+    try:
+        ax.imshow(np.asarray(fig.canvas.buffer_rgba()))
+        ax.axis('off')
+        plt.show()
+    finally:
+        plt.close(preview)
+
 
 PDF_FOLDER = app_data_path('PDF Images')
 COL_NAMES = ['Size', 'Aspect_Ratio', 'Orientation', 'Distance']
@@ -52,10 +68,7 @@ def calculate_mle_and_fwhm(dist_name, param, x):
 
 
 def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samples=100, x_points=1000):
-    """
-    Plot all PDF curve iterations for the single most likely PDF
-    and automatically generate a combined 2x2 grid image once all 4 plots exist.
-    """
+    """Plot PDF curve iterations for the single most likely distribution."""
 
     # --- Setup and validation ---
     if save_path:
@@ -106,39 +119,44 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
         for p in params
     ]).T
 
-    plt.figure(figsize=(10, 6))
-    curves = []
+    fig = _new_figure(figsize=(10, 6))
+    ax = fig.subplots()
+    try:
+        curves = []
 
-    for ps in param_samples:
-        try:
-            pdf_values = dist.pdf(x, *ps)
-            plt.plot(x, pdf_values, color="gray", alpha=0.3, linewidth=1)
-            curves.append(pdf_values)
-        except Exception:
-            continue
+        for ps in param_samples:
+            try:
+                pdf_values = dist.pdf(x, *ps)
+                ax.plot(x, pdf_values, color="gray", alpha=0.3, linewidth=1)
+                curves.append(pdf_values)
+            except Exception:
+                continue
 
-    # --- Average curve ---
-    if curves:
-        avg_curve = np.mean(curves, axis=0)
-        plt.plot(x, avg_curve, color="red", linewidth=2, label=f"{best_model_name} (avg)")
-        plt.hist(data, bins=30, density=True, color="gray", alpha=0.3, label="Data Histogram")
+        # --- Average curve ---
+        if curves:
+            avg_curve = np.mean(curves, axis=0)
+            ax.plot(x, avg_curve, color="red", linewidth=2, label=f"{best_model_name} (avg)")
+            ax.hist(data, bins=30, density=True, color="gray", alpha=0.3, label="Data Histogram")
 
-        plt.title(f"Best PDF: {best_model_name}", fontsize=16)
-        plt.xlabel("Value", fontsize=14)
-        plt.ylabel("Probability Density", fontsize=14)
-        plt.legend()
-        plt.tight_layout()
+            ax.set_title(f"Best PDF: {best_model_name}", fontsize=16)
+            ax.set_xlabel("Value", fontsize=14)
+            ax.set_ylabel("Probability Density", fontsize=14)
+            ax.legend()
+            fig.tight_layout()
 
-        if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches="tight")
-            print(f"✅ Saved individual PDF plot: {save_path}")
+            if save_path:
+                fig.savefig(save_path, dpi=300, bbox_inches="tight")
+                print(f"✅ Saved individual PDF plot: {save_path}")
 
-    if show:
-        plt.show()
-    plt.close()
+        if show:
+            _preview_figure(fig)
 
-    # --- Automatically generate 2x2 combined figure if all 4 exist ---
-    folder = os.path.dirname(save_path) if save_path else os.getcwd()
+    finally:
+        fig.clear()
+
+
+def plot_combined_pdf_curves(folder):
+    """Assemble the four completed curve charts once per analysis run."""
     image_files = [
         ("Size", os.path.join(folder, "Size_PDF_Curves.png")),
         ("Aspect", os.path.join(folder, "Aspect_PDF_Curves.png")),
@@ -148,8 +166,10 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
 
     # Check if all 4 exist before creating the combined image
     if all(os.path.exists(p) for _, p in image_files):
+        fig = None
         try:
-            fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+            fig = _new_figure(figsize=(12, 10))
+            axes = fig.subplots(2, 2)
             fig.suptitle("Combined PDF Curves (2x2)", fontsize=18)
 
             for ax, (title, path) in zip(axes.ravel(), image_files):
@@ -158,15 +178,17 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
                 ax.axis("off")
                 ax.set_title(title, fontsize=14)
 
-            plt.tight_layout(rect=[0, 0, 1, 0.96])
+            fig.tight_layout(rect=[0, 0, 1, 0.96])
             combined_path = os.path.join(folder, "Combined_PDF_2x2.png")
-            plt.savefig(combined_path, dpi=300, bbox_inches="tight")
-            plt.close(fig)
+            fig.savefig(combined_path, dpi=300, bbox_inches="tight")
 
             print(f"🎨 Combined 2x2 image created: {combined_path}")
 
         except Exception as e:
             print(f"⚠️ Failed to generate combined image: {e}")
+        finally:
+            if fig is not None:
+                fig.clear()
 
 
 
@@ -253,28 +275,34 @@ def fit_and_plot(impurity_df: pd.DataFrame, spacing_df: pd.DataFrame, name, over
     spacing_df = compute_aic(spacing)
     if progress_signal: progress_signal.emit(4)
 
-    plot_best_pdf_curves(size, size_df, save_path=os.path.join(PDF_FOLDER, "Size_PDF_Curves.png"))
-    plot_best_pdf_curves(aspect, aspect_df, save_path=os.path.join(PDF_FOLDER, "Aspect_PDF_Curves.png"))
-    plot_best_pdf_curves(orientation, orientation_df, save_path=os.path.join(PDF_FOLDER, "Orientation_PDF_Curves.png"))
-    plot_best_pdf_curves(spacing, spacing_df, save_path=os.path.join(PDF_FOLDER, "Spacing_PDF_Curves.png"))
+    plot_best_pdf_curves(size, size_df, save_path=os.path.join(PDF_FOLDER, "Size_PDF_Curves.png"), show=show)
+    plot_best_pdf_curves(aspect, aspect_df, save_path=os.path.join(PDF_FOLDER, "Aspect_PDF_Curves.png"), show=show)
+    plot_best_pdf_curves(orientation, orientation_df, save_path=os.path.join(PDF_FOLDER, "Orientation_PDF_Curves.png"), show=show)
+    plot_best_pdf_curves(spacing, spacing_df, save_path=os.path.join(PDF_FOLDER, "Spacing_PDF_Curves.png"), show=show)
 
     
 
-    # Plot results
-    fig, ax = plt.subplots(2, 2, figsize=(12, 8))
-    plot_conf(ax[0, 0], size_df, "Size Distribution Probabilities")
-    if progress_signal: progress_signal.emit(5)
-    plot_conf(ax[0, 1], aspect_df, "Aspect Ratio Distribution Probabilities")
-    if progress_signal: progress_signal.emit(6)
-    plot_conf(ax[1, 0], orientation_df, "Orientation Distribution Probabilities")
-    if progress_signal: progress_signal.emit(7)
-    plot_conf(ax[1, 1], spacing_df, "Spacing Distribution Probabilities")
-    if progress_signal: progress_signal.emit(8)
+    plot_combined_pdf_curves(PDF_FOLDER)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PDF_FOLDER, "combined_PDFs_no_overlay.png")) # combined_PDFs_overlay.png for the overlay (from list) button - delete in this version?
-    if show:
-        plt.show()
+    # Plot results
+    fig = _new_figure(figsize=(12, 8))
+    ax = fig.subplots(2, 2)
+    try:
+        plot_conf(ax[0, 0], size_df, "Size Distribution Probabilities")
+        if progress_signal: progress_signal.emit(5)
+        plot_conf(ax[0, 1], aspect_df, "Aspect Ratio Distribution Probabilities")
+        if progress_signal: progress_signal.emit(6)
+        plot_conf(ax[1, 0], orientation_df, "Orientation Distribution Probabilities")
+        if progress_signal: progress_signal.emit(7)
+        plot_conf(ax[1, 1], spacing_df, "Spacing Distribution Probabilities")
+
+        fig.tight_layout()
+        fig.savefig(os.path.join(PDF_FOLDER, "combined_PDFs_no_overlay.png")) # combined_PDFs_overlay.png for the overlay (from list) button - delete in this version?
+        if show:
+            _preview_figure(fig)
+
+    finally:
+        fig.clear()
 
     # Fit all variables
     size_df = compute_aic(size)
@@ -328,6 +356,7 @@ def fit_and_plot(impurity_df: pd.DataFrame, spacing_df: pd.DataFrame, name, over
     with open(json_file_path, "w") as f:
         json.dump(saved_data, f, indent=4)
 
+    if progress_signal: progress_signal.emit(8)
     print(f"Saved best-fit JSON: {json_file_path}")
     print("==== Saved AIC-based model probability plots ====")
 
