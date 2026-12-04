@@ -28,6 +28,8 @@ class SegmentationWorker(QObject):
     processed_images = pyqtSignal(int, int)
     distribution_started = pyqtSignal(int)
     analysis_progress = pyqtSignal(int)
+    analysis_failed = pyqtSignal(str)
+    analysis_finished = pyqtSignal()
     impurity_data = []
 
     crater_vol_started = pyqtSignal(bool)
@@ -256,25 +258,25 @@ class SegmentationWorker(QObject):
         self._sam_segmentation_complete.emit(self.impurity_data, unsegmented_images)
 
 
-    @pyqtSlot()
+    @pyqtSlot(bool, str)
     def run_pdf(self, overlay, name):
-        '''
-        Generate the PDF from multiple segmented images and impurity data files.
-        '''
+        """Run analysis on this worker's thread; report all exits to the UI."""
+        self.distribution_started.emit(8)
+        try:
+            self._run_pdf(overlay, name)
+        except Exception as exc:
+            self.analysis_failed.emit(str(exc))
+        finally:
+            self.analysis_finished.emit()
 
+    def _run_pdf(self, overlay, name):
         os.makedirs(COMBINED_IMPURITY_DATA, exist_ok=True)
 
         impurity_dfs = [] # Currently populates this list with all elements ending with impurity_measurements.csv - there will be old, unwanted files with this name! TODO!
         spacing_dfs = []
 
-        # Signal to create progress dialog FIRST
-        self.distribution_started.emit(8)
-
-        #QThread.msleep(200)
-
-        # Initial progress value
         self.analysis_progress.emit(0)
-        
+
         for file in os.listdir(IMPURITY_DATA_FOLDER):
             file_path = os.path.join(IMPURITY_DATA_FOLDER, file)
             if file.endswith('_impurity_measurements.csv'):
@@ -283,12 +285,9 @@ class SegmentationWorker(QObject):
                 spacing_dfs.append(pd.read_csv(file_path))
 
         if not impurity_dfs:
-            print("No impurity measurement CSV files found")
-            return 
+            raise ValueError("No impurity measurement CSV files found. Run segmentation first.")
         if not spacing_dfs:
-            print("No spacing CSV files found")
-            return
-
+            raise ValueError("No spacing CSV files found. Run segmentation first.")
 
         # Concatenate all data into single DataFrame
         impurity_df = pd.concat(impurity_dfs, ignore_index=True)
@@ -296,18 +295,6 @@ class SegmentationWorker(QObject):
         impurity_df.to_csv(os.path.join(COMBINED_IMPURITY_DATA, 'combined_impurity_measurements.csv'), index=False)
         spacing_df.to_csv(os.path.join(COMBINED_IMPURITY_DATA, 'combined_coord_spacing.csv'), index=False)
 
-        # Signal to create progress dialog FIRST
-        self.distribution_started.emit(8)
-
-        #QThread.msleep(200)
-
-        # Initial progress value
-        self.analysis_progress.emit(0)
-    
-        #Give UI thread time to process signals, 
-        #this is crucial to ensure the progress dialog is created before the next signal is emitted
-        QCoreApplication.processEvents()
-        
         from analysis_scripts.pdf_generator import fit_and_plot
         fit_and_plot(impurity_df, spacing_df, name, overlay, progress_signal=self.analysis_progress)
         print("Saving PDF...")
@@ -337,13 +324,31 @@ class SegmentationWorker(QObject):
 
 
 class MainController(QObject):
+    request_analysis = pyqtSignal(bool, str)
+    analysis_busy_changed = pyqtSignal(bool)
+
     def __init__(self, parent:QObject = None):
         super().__init__(parent=parent)
 
+        self.analysis_busy = False
         self._segmentation_worker = SegmentationWorker() #Worker object to handle segmentation
         self._segmentation_thread = QThread() #Worker thread to allow segmentation without stopping user interaction
         self._segmentation_worker.moveToThread(self._segmentation_thread)
+        self.request_analysis.connect(self._segmentation_worker.run_pdf, Qt.QueuedConnection)
+        self._segmentation_worker.analysis_finished.connect(self._analysis_finished)
         self._segmentation_thread.start()
+
+    def start_analysis(self, overlay, name):
+        if self.analysis_busy:
+            return
+        self.analysis_busy = True
+        self.analysis_busy_changed.emit(True)
+        self.request_analysis.emit(overlay, name)
+
+    @pyqtSlot()
+    def _analysis_finished(self):
+        self.analysis_busy = False
+        self.analysis_busy_changed.emit(False)
 
     @property
     def segmentation_worker(self):

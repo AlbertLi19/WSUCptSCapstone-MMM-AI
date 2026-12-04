@@ -80,6 +80,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """Called when user tries to close the application"""
+        if self.main_view._controller.analysis_busy:
+            QMessageBox.information(self, "Analysis in progress",
+                                    "Wait for analysis to finish before closing.")
+            event.ignore()
+            return
         if self.main_view.model_busy:
             QMessageBox.information(self, "Model operation in progress",
                                     "Wait for model creation or prediction to finish before closing.")
@@ -153,7 +158,8 @@ def main():
     with QtInterruptHandler(
         app,
         main_window.close,
-        lambda: not main_window.main_view.model_busy,
+        lambda: (not main_window.main_view.model_busy
+                 and not main_window.main_view._controller.analysis_busy),
     ):
         app.exec()
 

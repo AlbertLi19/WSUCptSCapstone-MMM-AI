@@ -1,6 +1,6 @@
 from utility.app_paths import app_data_path
 import os
-from PyQt5.QtWidgets import QWidget, QGridLayout, QPushButton, QLabel, QVBoxLayout, QScrollArea, QCheckBox, QLineEdit, QHBoxLayout, QSizePolicy
+from PyQt5.QtWidgets import QWidget, QGridLayout, QPushButton, QLabel, QVBoxLayout, QScrollArea, QCheckBox, QLineEdit, QHBoxLayout, QSizePolicy, QMessageBox
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QFont, QPixmap
 from widgets import  SettingsDialog, ProgressBarDialog, NameDatasetDialog
@@ -77,6 +77,12 @@ class AnalysisPlotLabel(QLabel):
         self._update_pixmap()
 
 
+class AnalysisProgressDialog(ProgressBarDialog):
+    # There is no safe cancellation of an in-progress SciPy fit yet.
+    def reject(self):
+        pass
+
+
 class AnalysisView(QWidget):
     timeout_updated = pyqtSignal(int)
     def __init__(self, parent=None, main_controller=None):
@@ -128,7 +134,7 @@ class AnalysisView(QWidget):
         self._generate_analysis_button = QPushButton('Generate PDF Probabilities', self)
         self._generate_analysis_button.setToolTip('Generate a chart of PDF probabilities from a default list of PDFs')
         self._analysis_layout.addWidget(self._generate_analysis_button, 0, 0, 1, 1, Qt.AlignLeft | Qt.AlignTop)
-        self._generate_analysis_button.clicked.connect(lambda: self.main_controller._segmentation_worker.run_pdf(False, self.pdf_name) if self._can_generate_analysis() else None)
+        self._generate_analysis_button.clicked.connect(lambda: self.main_controller.start_analysis(False, self.pdf_name) if self._can_generate_analysis() else None)
 
     def _download_button(self):
          self.analysis_download_button = QPushButton('Download', self)
@@ -141,7 +147,7 @@ class AnalysisView(QWidget):
         self._generate_overlay_button = QPushButton('Generate PDF Probabilities from List', self)
         self._generate_overlay_button.setToolTip('Generate a chart of PDF probabilities from the selected PDFs below')
         self._analysis_layout.addWidget(self._generate_overlay_button, 2, 0, 1, 1, Qt.AlignLeft | Qt.AlignTop)
-        self._generate_overlay_button.clicked.connect(lambda: self.main_controller._segmentation_worker.run_pdf(True) if self._can_generate_analysis() else None)
+        self._generate_overlay_button.clicked.connect(lambda: self.main_controller.start_analysis(True, self.pdf_name) if self._can_generate_analysis() else None)
 
     def _timeout_textfield(self):
 
@@ -214,11 +220,15 @@ class AnalysisView(QWidget):
             self.main_controller.segmentation_worker.analysis_progress.connect(self._analysis_progress)
             self.main_controller.segmentation_worker.finished.connect(self.display_fitter)
             self.main_controller.segmentation_worker.finished2.connect(self.display_fitter2)
+            self.main_controller.segmentation_worker.analysis_failed.connect(self._analysis_failed)
+            self.main_controller.analysis_busy_changed.connect(self._set_analysis_busy)
 
 
     def _can_generate_analysis(self):
         """Creates a dialog to tell the user they need to run segmentation first, 
            or ensure that their data is clean."""
+        if self.main_controller.analysis_busy:
+            return False
         self.pdf_name = ""
         if len(self.main_controller.segmentation_worker.impurity_data): # if data present, then get name
             pdf_folder = app_data_path('PDF Images')
@@ -245,15 +255,39 @@ class AnalysisView(QWidget):
          
 
     def _distribution_started(self, total_distributions):
-        """Creates a progress bar dialog box for the distribution generation"""
-        self._progress_dialog = ProgressBarDialog(total_distributions)
+        if getattr(self, '_progress_dialog', None) is not None:
+            return
+        self._progress_dialog = AnalysisProgressDialog(total_distributions, self)
+        # Keep reset/segmentation from changing files while analysis reads them.
+        self._progress_dialog.setWindowModality(Qt.ApplicationModal)
+        self._progress_dialog.start_timer()
         self._progress_dialog.show()
-    
+
     def _analysis_progress(self, processed_distributions):
-        """Updates the progress bar dialog box with the number of distributions that have been processed"""
-        self._progress_dialog.progressBar.setValue(processed_distributions)
-        if processed_distributions >= 8:
-            self._progress_dialog.accept()
+        if getattr(self, '_progress_dialog', None) is not None:
+            self._progress_dialog.progressBar.setValue(processed_distributions)
+
+    def _finish_analysis_progress(self):
+        dialog = getattr(self, '_progress_dialog', None)
+        if dialog is not None:
+            dialog.finish_timer()
+            dialog.accept()
+            dialog.deleteLater()
+            self._progress_dialog = None
+
+    def _set_analysis_busy(self, busy):
+        self._generate_analysis_button.setEnabled(not busy)
+        self.analysis_download_button.setEnabled(not busy)
+        if hasattr(self, '_generate_overlay_button'):
+            self._generate_overlay_button.setEnabled(not busy)
+        if busy:
+            self._distribution_started(8)
+        else:
+            self._finish_analysis_progress()
+
+    def _analysis_failed(self, message):
+        self._finish_analysis_progress()
+        QMessageBox.warning(self, 'Analysis failed', message)
 
     def load_distributions(self):
         #df = pd.read_csv(distribution_csv_path)
