@@ -42,6 +42,8 @@ def test_probability_plots_fill_equal_areas_and_resize(monkeypatch, tmp_path):
             window.resize(width, height)
             app.processEvents()
             left, right = window.analysis_label, window.analysis_label2
+            assert window.measurement_counts_label.x() > window._generate_analysis_button.geometry().right()
+            assert window.measurement_counts_label.geometry().right() < window.analysis_download_button.x()
             assert abs(left.width() - right.width()) <= 1
             assert left.y() == right.y()
             assert left.height() == right.height()

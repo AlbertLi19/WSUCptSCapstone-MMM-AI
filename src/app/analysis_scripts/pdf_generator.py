@@ -1,4 +1,5 @@
 from utility.app_paths import app_data_path
+from utility.analysis_diagnostics import record_analysis_issue
 import os
 import json
 import pandas as pd
@@ -67,9 +68,20 @@ def calculate_mle_and_fwhm(dist_name, param, x):
 
 
 
+def _finite_measurements(data, label, counts=None):
+    values = np.asarray(data, dtype=float)
+    valid = np.isfinite(values)
+    if counts is not None:
+        counts[label] = {'total': int(values.size), 'skipped': int(np.count_nonzero(~valid))}
+    if not valid.all():
+        record_analysis_issue(f'{label}: excluded {np.count_nonzero(~valid)} non-finite measurements.')
+    return np.abs(values[valid])
+
+
 def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samples=100, x_points=1000):
     """Plot PDF curve iterations for the single most likely distribution."""
 
+    data = _finite_measurements(data, "PDF chart")
     # --- Setup and validation ---
     if save_path:
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
@@ -90,8 +102,18 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
         "weibull": ss.weibull_min,
     }
 
-    if best_models_df.empty or "dist" not in best_models_df.columns:
-        print("⚠️ No valid model dataframe provided.")
+    if not len(data) or best_models_df.empty or "dist" not in best_models_df.columns:
+        # Overwrite the previous run's chart instead of reusing stale results.
+        fig = _new_figure(figsize=(10, 6))
+        try:
+            ax = fig.subplots()
+            ax.text(0.5, 0.5, 'No valid distribution fit available',
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.axis('off')
+            if save_path:
+                fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        finally:
+            fig.clear()
         return
 
     # --- Select most probable model ---
@@ -109,6 +131,8 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
 
     try:
         params = dist.fit(data)
+        if not np.isfinite(params).all():
+            raise ValueError("Non-finite fitted parameters")
     except Exception as e:
         print(f"❌ Fit failed for {best_model_name}: {e}")
         return
@@ -126,7 +150,10 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
 
         for ps in param_samples:
             try:
-                pdf_values = dist.pdf(x, *ps)
+                with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+                    pdf_values = dist.pdf(x, *ps)
+                if not np.isfinite(pdf_values).all() or np.any(pdf_values < 0):
+                    continue
                 ax.plot(x, pdf_values, color="gray", alpha=0.3, linewidth=1)
                 curves.append(pdf_values)
             except Exception:
@@ -134,19 +161,34 @@ def plot_best_pdf_curves(data, best_models_df, save_path=None, show=True, n_samp
 
         # --- Average curve ---
         if curves:
-            avg_curve = np.mean(curves, axis=0)
+            # Divide before summing so a finite mean cannot overflow the sum.
+            avg_curve = np.sum(np.asarray(curves) / len(curves), axis=0)
             ax.plot(x, avg_curve, color="red", linewidth=2, label=f"{best_model_name} (avg)")
-            ax.hist(data, bins=30, density=True, color="gray", alpha=0.3, label="Data Histogram")
-
-            ax.set_title(f"Best PDF: {best_model_name}", fontsize=16)
-            ax.set_xlabel("Value", fontsize=14)
-            ax.set_ylabel("Probability Density", fontsize=14)
-            ax.legend()
+        # Even when sampled parameters are invalid, show the actual histogram.
+        ax.hist(data, bins=30, density=True, color="gray", alpha=0.3, label="Data Histogram")
+        ax.set_title(f"Best PDF: {best_model_name}", fontsize=16)
+        ax.set_xlabel("Value", fontsize=14)
+        ax.set_ylabel("Probability Density", fontsize=14)
+        if not curves:
+            ax.text(0.5, 0.95, 'No finite sampled PDF curves', ha='center', va='top',
+                    transform=ax.transAxes)
+            record_analysis_issue(f'{best_model_name}: no finite sampled PDF curves.')
+        ax.legend()
+        try:
             fig.tight_layout()
-
             if save_path:
                 fig.savefig(save_path, dpi=300, bbox_inches="tight")
-                print(f"✅ Saved individual PDF plot: {save_path}")
+        except OverflowError as exc:
+            # Extreme but finite densities can also overflow Matplotlib's axes
+            # or tight bounding box calculations. Do not discard the analysis.
+            record_analysis_issue(f'{best_model_name}: PDF chart rendering overflow.', exc)
+            ax.clear()
+            ax.axis('off')
+            ax.text(0.5, 0.5, 'PDF chart unavailable: numerical overflow.\n'
+                    'See logs/analysis.log for details.', ha='center', va='center',
+                    transform=ax.transAxes)
+            if save_path:
+                fig.savefig(save_path, dpi=300)
 
         if show:
             _preview_figure(fig)
@@ -195,10 +237,11 @@ def plot_combined_pdf_curves(folder):
 
 
 def fit_and_plot(impurity_df: pd.DataFrame, spacing_df: pd.DataFrame, name, overlay=False, show=False, progress_signal=None):
-    size = np.abs(impurity_df[COL_NAMES[0]].dropna())
-    aspect = np.abs(impurity_df[COL_NAMES[1]].dropna())
-    orientation = np.abs(impurity_df[COL_NAMES[2]].dropna())
-    spacing = np.abs(spacing_df[COL_NAMES[3]].dropna())
+    measurement_counts = {}
+    size = _finite_measurements(impurity_df["Size"], "Size", measurement_counts)
+    aspect = _finite_measurements(impurity_df["Aspect_Ratio"], "Aspect_Ratio", measurement_counts)
+    orientation = _finite_measurements(impurity_df["Orientation"], "Orientation", measurement_counts)
+    spacing = _finite_measurements(spacing_df["Distance"], "Distance", measurement_counts)
 
     os.makedirs(PDF_FOLDER, exist_ok=True)
 
@@ -228,9 +271,15 @@ def fit_and_plot(impurity_df: pd.DataFrame, spacing_df: pd.DataFrame, name, over
         for name, dist in candidate_distributions.items():
             try:
                 params = dist.fit(prob_data)
-                logL = np.sum(dist.logpdf(prob_data, *params))
+                if not np.isfinite(params).all():
+                    continue
+                with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+                    logL = np.sum(dist.logpdf(prob_data, *params))
                 k = len(params)
                 aic = 2 * k - 2 * logL
+                if not np.isfinite(aic):
+                    record_analysis_issue(f'{name}: excluded fit with non-finite AIC.')
+                    continue
                 results.append((name, aic))
             except Exception as e:
                 continue
@@ -342,7 +391,15 @@ def fit_and_plot(impurity_df: pd.DataFrame, spacing_df: pd.DataFrame, name, over
         xmin, xmax = np.min(data_array), np.max(data_array)
         x = np.linspace(xmin, xmax, x_points)
         pdf = dist.pdf(x, *params)
-        norm_pdf = pdf / np.trapz(pdf, x)
+        area = np.trapz(pdf, x)
+        if (not np.isfinite(params).all() or not np.isfinite(pdf).all()
+                or np.any(pdf < 0) or not np.isfinite(area) or area <= 0):
+            record_analysis_issue(f'{var_name}: {dist_name} has no finite normalized PDF; omitted from export.')
+            continue
+        norm_pdf = pdf / area
+        if not np.isfinite(norm_pdf).all():
+            record_analysis_issue(f'{var_name}: normalized PDF overflow; omitted from export.')
+            continue
 
         saved_data[var_name] = {
             "distribution": dist_name,
@@ -354,10 +411,11 @@ def fit_and_plot(impurity_df: pd.DataFrame, spacing_df: pd.DataFrame, name, over
 
     # Write to JSON
     with open(json_file_path, "w") as f:
-        json.dump(saved_data, f, indent=4)
+        json.dump(saved_data, f, indent=4, allow_nan=False)
 
     if progress_signal: progress_signal.emit(8)
     print(f"Saved best-fit JSON: {json_file_path}")
     print("==== Saved AIC-based model probability plots ====")
+    return measurement_counts
 
     
