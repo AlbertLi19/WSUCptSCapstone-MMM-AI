@@ -12,9 +12,24 @@ from scipy.spatial import distance_matrix
 import pandas as pd
 import numpy as np
 import math
+from functools import lru_cache
 
 SAM_DATA = app_data_path('SAM_Data')  # SAM model data
 SEGMENTED_FOLDER = app_data_path('Impurity_Segmented_Images')
+
+
+@lru_cache(maxsize=1)
+def _get_sam_pipeline(device):
+    """Keep one model in memory for subsequent images on the same device."""
+    import torch
+    from transformers import pipeline
+
+    return pipeline(
+        "mask-generation",
+        model="facebook/sam-vit-base",
+        device=device,
+        torch_dtype=torch.float32,
+    )
 
 
 def show_mask(mask, ax, random_color=False):
@@ -43,7 +58,6 @@ def sam_automatic_hardware_optimization(image_path, show_results=True, save_mask
     # Import heavy ML dependencies only when SAM is actually used.
     try:
         import torch
-        from transformers import pipeline
     except Exception as exc:
         raise RuntimeError(
             "SAM dependencies failed to load. Install compatible torch/transformers "
@@ -75,62 +89,53 @@ def sam_automatic_hardware_optimization(image_path, show_results=True, save_mask
         if gpu_memory_gb >= 8:
             # High-end GPU
             config = {
-                "points_per_side": 64,
+                # Preserve the previous effective GPU sampling while fixing
+                # option names; enabling more points/crops would add work.
+                "points_per_crop": 32,
                 "points_per_batch": 512,
                 "pred_iou_thresh": 0.88,
                 "stability_score_thresh": 0.95,
-                "crop_n_layers": 1,
-                "crop_n_points_downscale_factor": 2,
-                "min_mask_region_area": 50
+                "crops_n_layers": 0,
             }
             print("Using high-performance GPU settings")
         elif gpu_memory_gb >= 4:
             # Mid-range GPU
             config = {
-                "points_per_side": 32,
+                "points_per_crop": 32,
                 "points_per_batch": 256,
                 "pred_iou_thresh": 0.88,
                 "stability_score_thresh": 0.95,
-                "crop_n_layers": 1,
-                "crop_n_points_downscale_factor": 2,
-                "min_mask_region_area": 100
+                "crops_n_layers": 0,
             }
             print("Using standard GPU settings")
         else:
             # Low VRAM GPU
             config = {
-                "points_per_side": 16,
+                "points_per_crop": 16,
                 "points_per_batch": 64,
                 "pred_iou_thresh": 0.86,
                 "stability_score_thresh": 0.92,
-                "crop_n_layers": 0,
-                "min_mask_region_area": 150
+                "crops_n_layers": 0,
             }
             print("Using low-memory GPU settings")
     else:
-        # CPU-optimized parameters
+        # Transformers calls this points_per_crop, unlike the original SAM API's
+        # points_per_side. Unknown options are silently ignored: the old name
+        # left CPU runs at the default 32x32 grid instead of the intended 16x16.
         config = {
-            "points_per_side": 16,
+            "points_per_crop": 16,
             "points_per_batch": 32,
             "pred_iou_thresh": 0.86,
             "stability_score_thresh": 0.92,
-            "crop_n_layers": 0,
-            "min_mask_region_area": 100
+            "crops_n_layers": 0,
         }
         print("Using CPU-optimized settings (this will be slower)")
     
-    # Resize image for CPU or low-memory scenarios
-    original_path = image_path
-  
+    generator = None
     try:
         # Initialize SAM pipeline
         print("Loading SAM model...")
-        generator = pipeline(
-            "mask-generation",
-            model="facebook/sam-vit-base",
-            device=device,
-            torch_dtype=torch.float32
-        )
+        generator = _get_sam_pipeline(device)
         
         # Run SAM with optimized parameters
         print("Generating masks...")
@@ -154,12 +159,12 @@ def sam_automatic_hardware_optimization(image_path, show_results=True, save_mask
         print(f"Error running SAM: {str(e)}")
         
         # Fallback to more conservative settings
-        if has_cuda:
+        if has_cuda and generator is not None:
             print("Trying with reduced settings...")
             config.update({
-                "points_per_side": 8,
+                "points_per_crop": 8,
                 "points_per_batch": 32,
-                "crop_n_layers": 0
+                "crops_n_layers": 0
             })
             try:
                 outputs = generator(image_path, **config)
@@ -409,7 +414,3 @@ def analyze_sam_regions(un_per_pixel: float, outputs: dict):
     coord_spacing = pd.DataFrame(coord_spacing_data, columns=["X1", "Y1", "X2", "Y2", "Distance"])
     print("Finished in the sam_regions portion")
     return impurity_measurements, coord_spacing
-
-    
-
-    
